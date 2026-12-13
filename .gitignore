@@ -1,0 +1,13 @@
+# Runtime configuration & build outputs
+LiteStart.ini
+LiteStart.exe
+*.backup.ini
+dist/
+bin/
+obj/
+__pycache__/
+*.zip
+*.pdb
+*.log
+*.user
+*.suo

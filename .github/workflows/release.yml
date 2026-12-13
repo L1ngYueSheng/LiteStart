@@ -1,0 +1,39 @@
+name: Build and Release LiteStart
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build LiteStart.exe
+        shell: pwsh
+        run: |
+          .\build.ps1
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item .\LiteStart.exe .\dist\LiteStart.exe
+          $ver = if ($env:GITHUB_REF_NAME -match '^v') { $env:GITHUB_REF_NAME } else { 'latest' }
+          $zipName = "LiteStart-$ver-portable.zip"
+          Compress-Archive -Path .\dist\LiteStart.exe, .\使用说明.txt, .\README.md, .\LICENSE -DestinationPath ".\dist\$zipName" -Force
+          $hashes = Get-FileHash ".\dist\LiteStart.exe", ".\dist\$zipName" -Algorithm SHA256 |
+            ForEach-Object { "{0}  {1}" -f $_.Hash.ToLowerInvariant(), (Split-Path $_.Path -Leaf) }
+          Set-Content -Path .\dist\SHA256SUMS.txt -Value $hashes -Encoding UTF8
+
+      - name: Upload Release Assets
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/LiteStart.exe
+            dist/LiteStart-*-portable.zip
+            dist/SHA256SUMS.txt

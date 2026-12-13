@@ -1,0 +1,33 @@
+====================================================================
+  LiteStart（轻启）— 轻量低占用 Windows 开机自启管理工具
+====================================================================
+
+1. 运行要求
+   - Windows 10 / Windows 11（内置 .NET Framework 4.x 即可直接运行）
+   - 绿色单文件 LiteStart.exe，无需安装额外运行库
+   - 配置自动保存在程序同目录 LiteStart.ini（不可写时回退至 %LOCALAPPDATA%\LiteStart\）
+
+2. 核心功能
+   - 管理四大自启来源：
+     1) 注册表 Run / RunOnce（当前用户、系统 64 位、系统 32 位）
+     2) 启动文件夹（当前用户、公共目录，自动解析 .lnk 快捷方式）
+     3) 计划任务（登录触发 / 开机触发）
+     4) 微软商店应用（UWP SystemAppData）
+   - 无损启停：使用 Windows 原生 StartupApproved 机制禁用/启用，与系统任务管理器完全同步；RunOnce 禁用时安全备份至专属键位，重新启用即可恢复。
+   - 失效项清理：高亮显示目标程序已不存在的卸载残留项，支持一键核对删除。
+   - 新增与编辑：支持向 HKCU、HKLM 或启动文件夹添加新的自启程序。
+   - 极低内存设计：开启「关闭窗口驻留托盘」或「新自启项监控」后，关闭主窗口会彻底销毁 UI 并裁剪进程工作集内存；监控采用 Win32 RegNotifyChangeKeyValue 与 FileSystemWatcher 事件驱动，空闲 0% CPU。
+
+3. 常用快捷键
+   - F5       刷新自启项列表
+   - Ctrl+F   快速定位到搜索框
+   - Enter    查看选中项详情
+   - Delete   删除选中项
+
+4. 命令行参数
+   LiteStart.exe --tray           静默启动并常驻托盘
+   LiteStart.exe --list           查看全部开机自启项
+   LiteStart.exe --list-enabled   仅查看已启用的自启项
+   LiteStart.exe --list-invalid   仅查看文件缺失的失效项
+   LiteStart.exe --enable <名称>  启用指定名称的自启项
+   LiteStart.exe --disable <名称> 禁用指定名称的自启项
