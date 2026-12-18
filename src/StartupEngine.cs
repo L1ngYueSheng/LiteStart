@@ -292,49 +292,56 @@ namespace LiteStart
                         string[] valueNames = key.GetValueNames();
                         for (int i = 0; i < valueNames.Length; i++)
                         {
-                            string valName = valueNames[i];
-                            if (string.IsNullOrEmpty(valName))
+                            try
+                            {
+                                string valName = valueNames[i];
+                                if (string.IsNullOrEmpty(valName))
+                                {
+                                    continue;
+                                }
+
+                                object valObj = key.GetValue(valName, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
+                                string rawCmd = valObj as string;
+                                if (rawCmd == null)
+                                {
+                                    continue;
+                                }
+
+                                StartupItem item = new StartupItem();
+                                item.Category = StartupCategory.Registry;
+                                item.Source = source;
+                                item.SourceLabel = sourceLabel;
+                                item.LocationPath = displayLocation;
+                                item.RawName = valName;
+                                item.Name = valName;
+                                item.CommandLine = rawCmd.Trim();
+                                item.RequiresAdmin = requiresAdmin;
+                                item.IsRunOnceBackup = isBackupKey;
+                                item.TriggerNote = isRunOnce ? "仅下次开机运行一次" : "登录后启动";
+                                item.Id = string.Format("{0}|{1}|{2}", source, isBackupKey ? "BKP" : "ACT", valName);
+
+                                if (isRunOnce)
+                                {
+                                    item.Enabled = !isBackupKey;
+                                }
+                                else
+                                {
+                                    item.Enabled = IsStartupApprovedEnabled(approvedKey, valName);
+                                }
+
+                                string exePath;
+                                string args;
+                                CommandLineParser.ParseCommand(item.CommandLine, out exePath, out args);
+                                item.ExecutablePath = exePath;
+                                item.Arguments = args;
+                                CommandLineParser.PopulateFileMetadata(item);
+
+                                items.Add(item);
+                            }
+                            catch
                             {
                                 continue;
                             }
-
-                            object valObj = key.GetValue(valName, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
-                            string rawCmd = valObj as string;
-                            if (rawCmd == null)
-                            {
-                                continue;
-                            }
-
-                            StartupItem item = new StartupItem();
-                            item.Category = StartupCategory.Registry;
-                            item.Source = source;
-                            item.SourceLabel = sourceLabel;
-                            item.LocationPath = displayLocation;
-                            item.RawName = valName;
-                            item.Name = valName;
-                            item.CommandLine = rawCmd.Trim();
-                            item.RequiresAdmin = requiresAdmin;
-                            item.IsRunOnceBackup = isBackupKey;
-                            item.TriggerNote = isRunOnce ? "仅下次开机运行一次" : "登录后启动";
-                            item.Id = string.Format("{0}|{1}|{2}", source, isBackupKey ? "BKP" : "ACT", valName);
-
-                            if (isRunOnce)
-                            {
-                                item.Enabled = !isBackupKey;
-                            }
-                            else
-                            {
-                                item.Enabled = IsStartupApprovedEnabled(approvedKey, valName);
-                            }
-
-                            string exePath;
-                            string args;
-                            CommandLineParser.ParseCommand(item.CommandLine, out exePath, out args);
-                            item.ExecutablePath = exePath;
-                            item.Arguments = args;
-                            CommandLineParser.PopulateFileMetadata(item);
-
-                            items.Add(item);
                         }
                     }
                     finally
@@ -792,47 +799,58 @@ namespace LiteStart
                             string[] taskIds = pkgKey.GetSubKeyNames();
                             for (int j = 0; j < taskIds.Length; j++)
                             {
-                                string taskId = taskIds[j];
-                                using (RegistryKey taskKey = pkgKey.OpenSubKey(taskId, false))
+                                try
                                 {
-                                    if (taskKey == null)
+                                    string taskId = taskIds[j];
+                                    using (RegistryKey taskKey = pkgKey.OpenSubKey(taskId, false))
                                     {
-                                        continue;
+                                        if (taskKey == null)
+                                        {
+                                            continue;
+                                        }
+                                        object stateObj = taskKey.GetValue("State");
+                                        if (!(stateObj is int))
+                                        {
+                                            continue;
+                                        }
+
+                                        int state = (int)stateObj;
+                                        if (state < 0 || state > 4)
+                                        {
+                                            continue;
+                                        }
+                                        bool enabled = (state == 2 || state == 4);
+                                        bool policyLocked = (state == 3 || state == 4);
+
+                                        StartupItem item = new StartupItem();
+                                        item.Category = StartupCategory.UwpApp;
+                                        item.Source = StartupSource.UwpApp;
+                                        item.SourceLabel = "商店应用 (UWP)";
+                                        item.LocationPath = pkgName;
+                                        item.RawName = taskId;
+                                        item.Name = FormatUwpDisplayName(pkgName, taskId);
+                                        item.Enabled = enabled;
+                                        item.PolicyLocked = policyLocked;
+                                        item.RequiresAdmin = false;
+                                        item.FileExists = true;
+                                        item.CommandLine = string.Format("UWP 包: {0} ({1})", pkgName, taskId);
+                                        item.ExecutablePath = string.Empty;
+                                        item.Publisher = ExtractUwpPublisher(pkgName);
+                                        item.Description = policyLocked ? "由系统策略锁定状态" : "Microsoft Store 应用自启任务";
+                                        item.TriggerNote = "登录后由系统托管启动";
+                                        item.Id = string.Format("UwpApp|{0}|{1}", pkgName, taskId);
+
+                                        if (pkgName.StartsWith("Microsoft.", StringComparison.OrdinalIgnoreCase))
+                                        {
+                                            item.IsSystemOrDriver = true;
+                                        }
+
+                                        items.Add(item);
                                     }
-                                    object stateObj = taskKey.GetValue("State");
-                                    if (stateObj == null)
-                                    {
-                                        continue;
-                                    }
-
-                                    int state = Convert.ToInt32(stateObj);
-                                    bool enabled = (state == 2 || state == 4);
-                                    bool policyLocked = (state == 3 || state == 4);
-
-                                    StartupItem item = new StartupItem();
-                                    item.Category = StartupCategory.UwpApp;
-                                    item.Source = StartupSource.UwpApp;
-                                    item.SourceLabel = "商店应用 (UWP)";
-                                    item.LocationPath = pkgName;
-                                    item.RawName = taskId;
-                                    item.Name = FormatUwpDisplayName(pkgName, taskId);
-                                    item.Enabled = enabled;
-                                    item.PolicyLocked = policyLocked;
-                                    item.RequiresAdmin = false;
-                                    item.FileExists = true;
-                                    item.CommandLine = string.Format("UWP 包: {0} ({1})", pkgName, taskId);
-                                    item.ExecutablePath = string.Empty;
-                                    item.Publisher = ExtractUwpPublisher(pkgName);
-                                    item.Description = policyLocked ? "由系统策略锁定状态" : "Microsoft Store 应用自启任务";
-                                    item.TriggerNote = "登录后由系统托管启动";
-                                    item.Id = string.Format("UwpApp|{0}|{1}", pkgName, taskId);
-
-                                    if (pkgName.StartsWith("Microsoft.", StringComparison.OrdinalIgnoreCase))
-                                    {
-                                        item.IsSystemOrDriver = true;
-                                    }
-
-                                    items.Add(item);
+                                }
+                                catch
+                                {
+                                    continue;
                                 }
                             }
                         }
@@ -944,26 +962,36 @@ namespace LiteStart
                         return StartupActionResult.Fail("暂不支持修改该来源的启动状态。", false);
                 }
             }
-            catch (UnauthorizedAccessException)
+            catch (Exception ex)
             {
-                return StartupActionResult.Fail("权限不足，需要管理员权限才能修改此系统级启动项。", true);
+                return MapActionException(ex, "修改");
             }
-            catch (SecurityException)
+        }
+
+        private static StartupActionResult MapActionException(Exception ex, string actionLabel)
+        {
+            while (ex is TargetInvocationException && ex.InnerException != null)
+            {
+                ex = ex.InnerException;
+            }
+            if (ex is UnauthorizedAccessException)
+            {
+                return StartupActionResult.Fail("权限不足，需要管理员权限才能" + actionLabel + "此系统级启动项。", true);
+            }
+            if (ex is SecurityException)
             {
                 return StartupActionResult.Fail("安全权限不足，请以管理员身份运行后重试。", true);
             }
-            catch (COMException ex)
+            COMException comEx = ex as COMException;
+            if (comEx != null)
             {
-                bool needAdmin = ((uint)ex.ErrorCode == 0x80070005u);
+                bool needAdmin = ((uint)comEx.ErrorCode == 0x80070005u);
                 return StartupActionResult.Fail(
-                    needAdmin ? "计划任务拒绝访问，需要管理员权限。" : ("修改失败: " + ex.Message),
+                    needAdmin ? "计划任务拒绝访问，需要管理员权限。" : (actionLabel + "失败: " + comEx.Message),
                     needAdmin
                 );
             }
-            catch (Exception ex)
-            {
-                return StartupActionResult.Fail("修改失败: " + ex.Message, false);
-            }
+            return StartupActionResult.Fail(actionLabel + "失败: " + ex.Message, false);
         }
 
         private static void WriteStartupApproved(RegistryHive hive, string subKey, string valueName, bool enable)
@@ -1041,6 +1069,38 @@ namespace LiteStart
             item.Enabled = enable;
         }
 
+        private static void MoveRunOnceValue(RegistryKey src, RegistryKey dst, string valueName)
+        {
+            if (dst == null)
+            {
+                throw new UnauthorizedAccessException();
+            }
+            if (src == null)
+            {
+                throw new InvalidOperationException("找不到对应的 RunOnce 启动项，可能已被执行或删除。");
+            }
+            object liveVal = src.GetValue(valueName, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
+            if (liveVal == null)
+            {
+                throw new InvalidOperationException("找不到对应的 RunOnce 启动项，可能已被执行或删除。");
+            }
+            RegistryValueKind kind = src.GetValueKind(valueName);
+            if (dst.GetValue(valueName) != null)
+            {
+                throw new InvalidOperationException("目标位置已存在同名 RunOnce 启动项，为避免覆盖已取消操作。");
+            }
+            dst.SetValue(valueName, liveVal, kind);
+            try
+            {
+                src.DeleteValue(valueName, true);
+            }
+            catch
+            {
+                try { dst.DeleteValue(valueName, false); } catch { }
+                throw;
+            }
+        }
+
         private static void ToggleRunOnceItem(
             RegistryHive hive,
             RegistryView view,
@@ -1056,15 +1116,7 @@ namespace LiteStart
             using (RegistryKey src = baseKey.OpenSubKey(fromKey, true))
             using (RegistryKey dst = baseKey.CreateSubKey(toKey))
             {
-                if (dst == null)
-                {
-                    throw new UnauthorizedAccessException();
-                }
-                dst.SetValue(item.RawName, item.CommandLine, RegistryValueKind.String);
-                if (src != null)
-                {
-                    src.DeleteValue(item.RawName, false);
-                }
+                MoveRunOnceValue(src, dst, item.RawName);
             }
 
             item.Enabled = enable;
@@ -1081,15 +1133,7 @@ namespace LiteStart
                     using (RegistryKey dst = lm32.CreateSubKey(RunOnceSubKey))
                     using (RegistryKey src = lm64.OpenSubKey(BackupRunOnce32SubKey, true))
                     {
-                        if (dst == null)
-                        {
-                            throw new UnauthorizedAccessException();
-                        }
-                        dst.SetValue(item.RawName, item.CommandLine, RegistryValueKind.String);
-                        if (src != null)
-                        {
-                            src.DeleteValue(item.RawName, false);
-                        }
+                        MoveRunOnceValue(src, dst, item.RawName);
                     }
                 }
                 else
@@ -1097,15 +1141,7 @@ namespace LiteStart
                     using (RegistryKey dst = lm64.CreateSubKey(BackupRunOnce32SubKey))
                     using (RegistryKey src = lm32.OpenSubKey(RunOnceSubKey, true))
                     {
-                        if (dst == null)
-                        {
-                            throw new UnauthorizedAccessException();
-                        }
-                        dst.SetValue(item.RawName, item.CommandLine, RegistryValueKind.String);
-                        if (src != null)
-                        {
-                            src.DeleteValue(item.RawName, false);
-                        }
+                        MoveRunOnceValue(src, dst, item.RawName);
                     }
                 }
             }
@@ -1157,6 +1193,21 @@ namespace LiteStart
             }
         }
 
+        private static bool HasUnexpandedEnvVar(string value)
+        {
+            if (string.IsNullOrEmpty(value))
+            {
+                return false;
+            }
+            int first = value.IndexOf('%');
+            if (first < 0)
+            {
+                return false;
+            }
+            int second = value.IndexOf('%', first + 1);
+            return second > first + 1;
+        }
+
         public static StartupActionResult AddStartupItem(string name, string exePath, string args, AddStartupTarget target)
         {
             if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(exePath))
@@ -1175,13 +1226,16 @@ namespace LiteStart
             {
                 if (target == AddStartupTarget.RegistryCurrentUserRun)
                 {
+                    RegistryValueKind kind = HasUnexpandedEnvVar(cmdLine)
+                        ? RegistryValueKind.ExpandString
+                        : RegistryValueKind.String;
                     using (RegistryKey key = Registry.CurrentUser.CreateSubKey(RunSubKey))
                     {
                         if (key == null)
                         {
                             return StartupActionResult.Fail("无法打开注册表 Run 键。", false);
                         }
-                        key.SetValue(trimmedName, cmdLine, RegistryValueKind.String);
+                        key.SetValue(trimmedName, cmdLine, kind);
                     }
                     DeleteStartupApprovedValue(RegistryHive.CurrentUser, ApprovedRunSubKey, trimmedName);
                     return StartupActionResult.Ok();
@@ -1189,6 +1243,9 @@ namespace LiteStart
 
                 if (target == AddStartupTarget.RegistryMachineRun64)
                 {
+                    RegistryValueKind kind = HasUnexpandedEnvVar(cmdLine)
+                        ? RegistryValueKind.ExpandString
+                        : RegistryValueKind.String;
                     using (RegistryKey baseKey = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
                     using (RegistryKey key = baseKey.CreateSubKey(RunSubKey))
                     {
@@ -1196,7 +1253,7 @@ namespace LiteStart
                         {
                             return StartupActionResult.Fail("无法打开系统注册表 Run 键。", true);
                         }
-                        key.SetValue(trimmedName, cmdLine, RegistryValueKind.String);
+                        key.SetValue(trimmedName, cmdLine, kind);
                     }
                     DeleteStartupApprovedValue(RegistryHive.LocalMachine, ApprovedRunSubKey, trimmedName);
                     return StartupActionResult.Ok();
@@ -1261,8 +1318,25 @@ namespace LiteStart
                     {
                         return StartupActionResult.Fail("找不到目标注册表键。", false);
                     }
-                    key.SetValue(cleanName, cleanCmd, RegistryValueKind.String);
-                    if (!string.Equals(cleanName, item.RawName, StringComparison.OrdinalIgnoreCase))
+                    bool renamed = !string.Equals(cleanName, item.RawName, StringComparison.OrdinalIgnoreCase);
+                    if (renamed && key.GetValue(cleanName) != null)
+                    {
+                        return StartupActionResult.Fail("已存在同名注册表启动项，请使用其他名称。", false);
+                    }
+                    RegistryValueKind kind = RegistryValueKind.String;
+                    try
+                    {
+                        if (key.GetValue(item.RawName) != null)
+                        {
+                            kind = key.GetValueKind(item.RawName);
+                        }
+                    }
+                    catch
+                    {
+                        kind = RegistryValueKind.String;
+                    }
+                    key.SetValue(cleanName, cleanCmd, kind);
+                    if (renamed)
                     {
                         key.DeleteValue(item.RawName, false);
                         if (!string.IsNullOrEmpty(approvedSubKey))
@@ -1304,6 +1378,10 @@ namespace LiteStart
                     {
                         key.SetValue(newName, val, RegistryValueKind.Binary);
                         key.DeleteValue(oldName, false);
+                    }
+                    else
+                    {
+                        key.DeleteValue(newName, false);
                     }
                 }
             }
@@ -1377,25 +1455,9 @@ namespace LiteStart
 
                 return StartupActionResult.Fail("不支持删除该类型启动项。", false);
             }
-            catch (UnauthorizedAccessException)
-            {
-                return StartupActionResult.Fail("权限不足，需要管理员权限才能删除此项目。", true);
-            }
-            catch (SecurityException)
-            {
-                return StartupActionResult.Fail("安全权限不足，请以管理员身份运行后重试。", true);
-            }
-            catch (COMException ex)
-            {
-                bool needAdmin = ((uint)ex.ErrorCode == 0x80070005u);
-                return StartupActionResult.Fail(
-                    needAdmin ? "计划任务拒绝访问，需要管理员权限。" : ("删除失败: " + ex.Message),
-                    needAdmin
-                );
-            }
             catch (Exception ex)
             {
-                return StartupActionResult.Fail("删除失败: " + ex.Message, false);
+                return MapActionException(ex, "删除");
             }
         }
 

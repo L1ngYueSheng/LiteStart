@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
@@ -27,10 +29,43 @@ namespace LiteStart
             }
 
             bool startMinimized = HasArg(args, "--tray");
-            bool createdNew;
-            using (Mutex instanceMutex = new Mutex(true, MutexName, out createdNew))
+            bool waitForMutex = HasArg(args, "--elevated-wait");
+
+            Mutex instanceMutex = null;
+            bool hasMutex = false;
+            try
             {
-                if (!createdNew)
+                try
+                {
+                    SecurityIdentifier userSid;
+                    using (WindowsIdentity id = WindowsIdentity.GetCurrent())
+                    {
+                        userSid = id.User;
+                    }
+                    MutexSecurity mSec = new MutexSecurity();
+                    mSec.AddAccessRule(new MutexAccessRule(userSid, MutexRights.FullControl, AccessControlType.Allow));
+                    bool createdNew;
+                    instanceMutex = new Mutex(false, MutexName, out createdNew, mSec);
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    if (!startMinimized)
+                    {
+                        SignalExistingInstance();
+                    }
+                    return;
+                }
+
+                try
+                {
+                    hasMutex = instanceMutex.WaitOne(waitForMutex ? 10000 : 0, false);
+                }
+                catch (AbandonedMutexException)
+                {
+                    hasMutex = true;
+                }
+
+                if (!hasMutex)
                 {
                     if (!startMinimized)
                     {
@@ -50,10 +85,29 @@ namespace LiteStart
                     );
                 };
 
-                using (EventWaitHandle showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ShowEventName))
+                SecurityIdentifier evtUserSid;
+                using (WindowsIdentity evtId = WindowsIdentity.GetCurrent())
+                {
+                    evtUserSid = evtId.User;
+                }
+                EventWaitHandleSecurity eSec = new EventWaitHandleSecurity();
+                eSec.AddAccessRule(new EventWaitHandleAccessRule(evtUserSid, EventWaitHandleRights.Modify | EventWaitHandleRights.Synchronize, AccessControlType.Allow));
+                bool evtCreated;
+                using (EventWaitHandle showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ShowEventName, out evtCreated, eSec))
                 using (TrayAppContext ctx = new TrayAppContext(startMinimized, showEvent))
                 {
                     Application.Run(ctx);
+                }
+            }
+            finally
+            {
+                if (hasMutex && instanceMutex != null)
+                {
+                    try { instanceMutex.ReleaseMutex(); } catch { }
+                }
+                if (instanceMutex != null)
+                {
+                    try { instanceMutex.Close(); } catch { }
                 }
             }
         }
@@ -155,16 +209,40 @@ namespace LiteStart
 
             AppConfig config = ConfigStore.Load();
 
-            string enableTarget = GetArgValue(args, "--enable");
-            if (!string.IsNullOrEmpty(enableTarget))
+            bool hasEnable = HasArg(args, "--enable");
+            bool hasDisable = HasArg(args, "--disable");
+            if (hasEnable || hasDisable)
             {
-                return RunCliToggle(config, enableTarget, true);
-            }
-
-            string disableTarget = GetArgValue(args, "--disable");
-            if (!string.IsNullOrEmpty(disableTarget))
-            {
-                return RunCliToggle(config, disableTarget, false);
+                int cliResult = 0;
+                if (hasEnable)
+                {
+                    string enableTarget = GetArgValue(args, "--enable");
+                    if (string.IsNullOrEmpty(enableTarget) || enableTarget.StartsWith("-"))
+                    {
+                        Console.WriteLine("错误: --enable 需要提供目标名称。");
+                        return 1;
+                    }
+                    int rc = RunCliToggle(config, enableTarget, true);
+                    if (rc != 0)
+                    {
+                        cliResult = rc;
+                    }
+                }
+                if (hasDisable)
+                {
+                    string disableTarget = GetArgValue(args, "--disable");
+                    if (string.IsNullOrEmpty(disableTarget) || disableTarget.StartsWith("-"))
+                    {
+                        Console.WriteLine("错误: --disable 需要提供目标名称。");
+                        return 1;
+                    }
+                    int rc = RunCliToggle(config, disableTarget, false);
+                    if (rc != 0)
+                    {
+                        cliResult = rc;
+                    }
+                }
+                return cliResult;
             }
 
             bool onlyEnabled = HasArg(args, "--list-enabled");
@@ -277,6 +355,8 @@ namespace LiteStart
         private RegisteredWaitHandle _wakeWaitHandle;
         private MainForm _mainForm;
         private int _watcherChecking;
+        private bool _disposed;
+        private bool _isExiting;
 
         public bool StartedInTrayMode { get; private set; }
 
@@ -337,7 +417,10 @@ namespace LiteStart
             _miElevate.Visible = !ConfigStore.IsAdministrator();
             _miElevate.Click += delegate
             {
-                if (ConfigStore.RestartAsAdministrator("--tray"))
+                string elevateArgs = (_mainForm != null && !_mainForm.IsDisposed && _mainForm.Visible)
+                    ? string.Empty
+                    : "--tray";
+                if (ConfigStore.RestartAsAdministrator(elevateArgs))
                 {
                     ExitApplication();
                 }
@@ -394,13 +477,21 @@ namespace LiteStart
         {
             if (enabled)
             {
-                if (_config.KnownStartupKeys.Count == 0)
+                bool needSave = false;
+                lock (ConfigStore.SyncLock)
                 {
-                    Dictionary<string, string> baseline = StartupEngine.ScanQuickMonitorKeys();
-                    foreach (string key in baseline.Keys)
+                    if (_config.KnownStartupKeys.Count == 0)
                     {
-                        _config.KnownStartupKeys.Add(key);
+                        Dictionary<string, string> baseline = StartupEngine.ScanQuickMonitorKeys();
+                        foreach (string key in baseline.Keys)
+                        {
+                            _config.KnownStartupKeys.Add(key);
+                        }
+                        needSave = true;
                     }
+                }
+                if (needSave)
+                {
                     ConfigStore.Save(_config);
                 }
                 _watcher.Start();
@@ -413,6 +504,10 @@ namespace LiteStart
 
         private void OnStartupSourcesChanged()
         {
+            if (_disposed || _isExiting)
+            {
+                return;
+            }
             if (Interlocked.CompareExchange(ref _watcherChecking, 1, 0) != 0)
             {
                 return;
@@ -422,23 +517,36 @@ namespace LiteStart
             {
                 Dictionary<string, string> current = StartupEngine.ScanQuickMonitorKeys();
                 List<string> newlyAddedNames = new List<string>();
+                bool showNotify;
 
-                foreach (KeyValuePair<string, string> kv in current)
+                lock (ConfigStore.SyncLock)
                 {
-                    if (!_config.KnownStartupKeys.Contains(kv.Key))
+                    foreach (KeyValuePair<string, string> kv in current)
                     {
-                        newlyAddedNames.Add(kv.Value);
+                        if (!_config.KnownStartupKeys.Contains(kv.Key))
+                        {
+                            newlyAddedNames.Add(kv.Value);
+                        }
                     }
+
+                    _config.KnownStartupKeys.Clear();
+                    foreach (string k in current.Keys)
+                    {
+                        _config.KnownStartupKeys.Add(k);
+                    }
+                    showNotify = _config.ShowTrayNotifications;
                 }
 
-                _config.KnownStartupKeys.Clear();
-                foreach (string k in current.Keys)
+                try
                 {
-                    _config.KnownStartupKeys.Add(k);
+                    ConfigStore.Save(_config);
                 }
-                ConfigStore.Save(_config);
+                catch
+                {
+                    // Ignore transient INI save failure from background watcher thread
+                }
 
-                if (newlyAddedNames.Count > 0 && _config.ShowTrayNotifications)
+                if (newlyAddedNames.Count > 0 && showNotify)
                 {
                     string preview = newlyAddedNames.Count == 1
                         ? newlyAddedNames[0]
@@ -447,9 +555,10 @@ namespace LiteStart
                     _uiSync.Post(delegate { ShowBalloon("LiteStart 自启变动提醒", msg); }, null);
                 }
 
-                if (_mainForm != null && !_mainForm.IsDisposed)
+                MainForm form = _mainForm;
+                if (form != null && !form.IsDisposed)
                 {
-                    _mainForm.SyncExternalConfigAndRefresh();
+                    form.SyncExternalConfigAndRefresh();
                 }
             }
             finally
@@ -461,6 +570,10 @@ namespace LiteStart
 
         public void ShowMainWindow()
         {
+            if (_disposed || _isExiting)
+            {
+                return;
+            }
             if (_mainForm == null || _mainForm.IsDisposed)
             {
                 _mainForm = new MainForm(this, _config);
@@ -504,6 +617,10 @@ namespace LiteStart
 
         public void ShowBalloon(string title, string text)
         {
+            if (_disposed || _isExiting)
+            {
+                return;
+            }
             if (_notifyIcon != null && _notifyIcon.Visible)
             {
                 _notifyIcon.ShowBalloonTip(3500, title, text, ToolTipIcon.Info);
@@ -534,6 +651,11 @@ namespace LiteStart
 
         public void ExitApplication()
         {
+            if (_isExiting)
+            {
+                return;
+            }
+            _isExiting = true;
             ExitThread();
         }
 
@@ -541,9 +663,23 @@ namespace LiteStart
         {
             if (disposing)
             {
+                _disposed = true;
                 if (_wakeWaitHandle != null)
                 {
-                    _wakeWaitHandle.Unregister(null);
+                    try
+                    {
+                        using (ManualResetEvent done = new ManualResetEvent(false))
+                        {
+                            if (_wakeWaitHandle.Unregister(done))
+                            {
+                                done.WaitOne(2000);
+                            }
+                        }
+                    }
+                    catch
+                    {
+                        // Ignore unregister failure
+                    }
                     _wakeWaitHandle = null;
                 }
                 if (_watcher != null)

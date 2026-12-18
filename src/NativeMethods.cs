@@ -12,8 +12,11 @@ namespace LiteStart
 
         internal const uint KEY_NOTIFY = 0x0010u;
         internal const uint KEY_WOW64_64KEY = 0x0100u;
+        internal const uint KEY_WOW64_32KEY = 0x0200u;
         internal const uint REG_NOTIFY_CHANGE_NAME = 0x00000001u;
         internal const uint REG_NOTIFY_CHANGE_LAST_SET = 0x00000004u;
+        internal const uint REG_NOTIFY_THREAD_AGNOSTIC = 0x10000000u;
+        internal const int ERROR_INVALID_PARAMETER = 87;
 
         internal const uint SHGFI_ICON = 0x000000100u;
         internal const uint SHGFI_LARGEICON = 0x000000000u;

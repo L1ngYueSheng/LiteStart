@@ -1260,6 +1260,10 @@ namespace LiteStart
             {
                 BeginInvoke(new Action(delegate
                 {
+                    if (IsDisposed || Disposing)
+                    {
+                        return;
+                    }
                     SyncConfigToControls();
                     RefreshStartupItems(false);
                 }));
@@ -1404,6 +1408,17 @@ namespace LiteStart
         {
             if (disposing)
             {
+                if (_memRefreshTimer != null)
+                {
+                    _memRefreshTimer.Stop();
+                    _memRefreshTimer.Dispose();
+                    _memRefreshTimer = null;
+                }
+                if (_itemMenu != null)
+                {
+                    _itemMenu.Dispose();
+                    _itemMenu = null;
+                }
                 if (_listItems != null && !_listItems.IsDisposed)
                 {
                     _listItems.SmallImageList = null;

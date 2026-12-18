@@ -111,7 +111,22 @@ namespace LiteStart
                 return string.Empty;
             }
 
-            if (Path.IsPathRooted(cleaned))
+            try
+            {
+                if (Path.IsPathRooted(cleaned))
+                {
+                    return cleaned;
+                }
+            }
+            catch (ArgumentException)
+            {
+                return cleaned;
+            }
+            catch (NotSupportedException)
+            {
+                return cleaned;
+            }
+            catch (PathTooLongException)
             {
                 return cleaned;
             }
@@ -131,18 +146,33 @@ namespace LiteStart
                 {
                     continue;
                 }
-                string probe = Path.Combine(root, cleaned);
-                if (File.Exists(probe))
+                try
                 {
-                    return probe;
-                }
-                if (Path.GetExtension(cleaned).Length == 0)
-                {
-                    string exeProbe = probe + ".exe";
-                    if (File.Exists(exeProbe))
+                    string probe = Path.Combine(root, cleaned);
+                    if (File.Exists(probe))
                     {
-                        return exeProbe;
+                        return probe;
                     }
+                    if (Path.GetExtension(cleaned).Length == 0)
+                    {
+                        string exeProbe = probe + ".exe";
+                        if (File.Exists(exeProbe))
+                        {
+                            return exeProbe;
+                        }
+                    }
+                }
+                catch (ArgumentException)
+                {
+                    return cleaned;
+                }
+                catch (NotSupportedException)
+                {
+                    return cleaned;
+                }
+                catch (PathTooLongException)
+                {
+                    return cleaned;
                 }
             }
 

@@ -42,6 +42,14 @@ namespace LiteStart
                     RunSubKey,
                     NativeMethods.KEY_NOTIFY | NativeMethods.KEY_WOW64_64KEY
                 );
+                if (Environment.Is64BitOperatingSystem)
+                {
+                    StartRegistryWatch(
+                        NativeMethods.HKEY_LOCAL_MACHINE,
+                        RunSubKey,
+                        NativeMethods.KEY_NOTIFY | NativeMethods.KEY_WOW64_32KEY
+                    );
+                }
 
                 StartFolderWatch(Environment.GetFolderPath(Environment.SpecialFolder.Startup));
                 StartFolderWatch(Environment.GetFolderPath(Environment.SpecialFolder.CommonStartup));
@@ -50,70 +58,107 @@ namespace LiteStart
 
         public void Stop()
         {
+            System.Threading.Timer timerToDispose;
+            List<RegWatchSlot> slotsToDispose;
+            List<FileSystemWatcher> watchersToDispose;
+
             lock (_syncLock)
             {
                 _running = false;
-                if (_debounceTimer != null)
-                {
-                    _debounceTimer.Dispose();
-                    _debounceTimer = null;
-                }
+                timerToDispose = _debounceTimer;
+                _debounceTimer = null;
 
-                for (int i = 0; i < _regSlots.Count; i++)
-                {
-                    RegWatchSlot slot = _regSlots[i];
-                    if (slot.WaitHandle != null)
-                    {
-                        try
-                        {
-                            slot.WaitHandle.Unregister(null);
-                        }
-                        catch
-                        {
-                            // Ignore unregister failure
-                        }
-                        slot.WaitHandle = null;
-                    }
-                    if (slot.HKey != IntPtr.Zero)
-                    {
-                        try
-                        {
-                            NativeMethods.RegCloseKey(slot.HKey);
-                        }
-                        catch
-                        {
-                            // Ignore close failure
-                        }
-                        slot.HKey = IntPtr.Zero;
-                    }
-                    if (slot.WaitEvent != null)
-                    {
-                        try
-                        {
-                            slot.WaitEvent.Close();
-                        }
-                        catch
-                        {
-                            // Ignore close failure
-                        }
-                        slot.WaitEvent = null;
-                    }
-                }
+                slotsToDispose = new List<RegWatchSlot>(_regSlots);
                 _regSlots.Clear();
 
-                for (int i = 0; i < _folderWatchers.Count; i++)
+                watchersToDispose = new List<FileSystemWatcher>(_folderWatchers);
+                _folderWatchers.Clear();
+            }
+
+            if (timerToDispose != null)
+            {
+                try
                 {
-                    try
+                    using (ManualResetEvent done = new ManualResetEvent(false))
                     {
-                        _folderWatchers[i].EnableRaisingEvents = false;
-                        _folderWatchers[i].Dispose();
-                    }
-                    catch
-                    {
-                        // Ignore dispose failure
+                        if (timerToDispose.Dispose(done))
+                        {
+                            done.WaitOne(2000);
+                        }
                     }
                 }
-                _folderWatchers.Clear();
+                catch
+                {
+                    // Ignore timer dispose failure
+                }
+            }
+
+            for (int i = 0; i < slotsToDispose.Count; i++)
+            {
+                CloseWatchSlot(slotsToDispose[i]);
+            }
+
+            for (int i = 0; i < watchersToDispose.Count; i++)
+            {
+                try
+                {
+                    watchersToDispose[i].EnableRaisingEvents = false;
+                    watchersToDispose[i].Dispose();
+                }
+                catch
+                {
+                    // Ignore dispose failure
+                }
+            }
+        }
+
+        private static void CloseWatchSlot(RegWatchSlot slot)
+        {
+            if (slot == null)
+            {
+                return;
+            }
+            if (slot.WaitHandle != null)
+            {
+                try
+                {
+                    using (ManualResetEvent done = new ManualResetEvent(false))
+                    {
+                        if (slot.WaitHandle.Unregister(done))
+                        {
+                            done.WaitOne(2000);
+                        }
+                    }
+                }
+                catch
+                {
+                    // Ignore unregister failure
+                }
+                slot.WaitHandle = null;
+            }
+            if (slot.HKey != IntPtr.Zero)
+            {
+                try
+                {
+                    NativeMethods.RegCloseKey(slot.HKey);
+                }
+                catch
+                {
+                    // Ignore close failure
+                }
+                slot.HKey = IntPtr.Zero;
+            }
+            if (slot.WaitEvent != null)
+            {
+                try
+                {
+                    slot.WaitEvent.Close();
+                }
+                catch
+                {
+                    // Ignore close failure
+                }
+                slot.WaitEvent = null;
             }
         }
 
@@ -142,7 +187,7 @@ namespace LiteStart
                 OnRegistrySignaled,
                 slot,
                 -1,
-                false
+                true
             );
             _regSlots.Add(slot);
         }
@@ -154,14 +199,24 @@ namespace LiteStart
                 return false;
             }
             slot.WaitEvent.Reset();
-            uint filter = NativeMethods.REG_NOTIFY_CHANGE_NAME | NativeMethods.REG_NOTIFY_CHANGE_LAST_SET;
+            uint baseFilter = NativeMethods.REG_NOTIFY_CHANGE_NAME | NativeMethods.REG_NOTIFY_CHANGE_LAST_SET;
             int rc = NativeMethods.RegNotifyChangeKeyValue(
                 slot.HKey,
                 false,
-                filter,
+                baseFilter | NativeMethods.REG_NOTIFY_THREAD_AGNOSTIC,
                 slot.WaitEvent.SafeWaitHandle.DangerousGetHandle(),
                 true
             );
+            if (rc == NativeMethods.ERROR_INVALID_PARAMETER)
+            {
+                rc = NativeMethods.RegNotifyChangeKeyValue(
+                    slot.HKey,
+                    false,
+                    baseFilter,
+                    slot.WaitEvent.SafeWaitHandle.DangerousGetHandle(),
+                    true
+                );
+            }
             return rc == 0;
         }
 
@@ -173,13 +228,35 @@ namespace LiteStart
             }
 
             RegWatchSlot slot = state as RegWatchSlot;
+            RegWatchSlot deadSlot = null;
             lock (_syncLock)
             {
-                if (_disposed || !_running || slot == null || slot.HKey == IntPtr.Zero)
+                if (_disposed || !_running || slot == null || slot.HKey == IntPtr.Zero || !_regSlots.Contains(slot))
                 {
                     return;
                 }
-                ArmRegistryNotify(slot);
+                if (ArmRegistryNotify(slot))
+                {
+                    slot.WaitHandle = ThreadPool.RegisterWaitForSingleObject(
+                        slot.WaitEvent,
+                        OnRegistrySignaled,
+                        slot,
+                        -1,
+                        true
+                    );
+                }
+                else
+                {
+                    _regSlots.Remove(slot);
+                    slot.WaitHandle = null;
+                    deadSlot = slot;
+                }
+            }
+
+            if (deadSlot != null)
+            {
+                CloseWatchSlot(deadSlot);
+                return;
             }
 
             ScheduleDebouncedCallback();
@@ -192,9 +269,10 @@ namespace LiteStart
                 return;
             }
 
+            FileSystemWatcher watcher = null;
             try
             {
-                FileSystemWatcher watcher = new FileSystemWatcher(folderPath);
+                watcher = new FileSystemWatcher(folderPath);
                 watcher.IncludeSubdirectories = false;
                 watcher.NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite;
                 watcher.Created += OnFolderChanged;
@@ -205,7 +283,10 @@ namespace LiteStart
             }
             catch
             {
-                // Ignore folder watch error
+                if (watcher != null)
+                {
+                    try { watcher.Dispose(); } catch { }
+                }
             }
         }
 

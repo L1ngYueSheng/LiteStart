@@ -14,37 +14,60 @@ namespace LiteStart
         private const string RunValueName = "LiteStart";
         private const int MaxHistoryCount = 50;
 
+        private static readonly object _syncLock = new object();
+        private static string _cachedConfigPath;
+        private static bool? _isAdminCached;
+
+        public static object SyncLock
+        {
+            get { return _syncLock; }
+        }
+
         public static string GetConfigFilePath()
         {
-            string exeDir = AppDomain.CurrentDomain.BaseDirectory;
-            string portablePath = Path.Combine(exeDir, "LiteStart.ini");
-            if (File.Exists(portablePath))
+            lock (_syncLock)
             {
-                if (CanWriteToFile(portablePath))
+                if (!string.IsNullOrEmpty(_cachedConfigPath))
                 {
-                    return portablePath;
+                    return _cachedConfigPath;
                 }
-            }
-            else if (CanWriteToDirectory(exeDir))
-            {
-                return portablePath;
-            }
 
-            string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            string appDir = Path.Combine(localAppData, "LiteStart");
-            if (!Directory.Exists(appDir))
-            {
-                Directory.CreateDirectory(appDir);
+                string exeDir = AppDomain.CurrentDomain.BaseDirectory;
+                string portablePath = Path.Combine(exeDir, "LiteStart.ini");
+                string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                string appDir = Path.Combine(localAppData, "LiteStart");
+                string localPath = Path.Combine(appDir, "LiteStart.ini");
+
+                if (File.Exists(portablePath))
+                {
+                    bool sharingViolation;
+                    if (CanWriteToFile(portablePath, out sharingViolation) || sharingViolation)
+                    {
+                        _cachedConfigPath = portablePath;
+                        return _cachedConfigPath;
+                    }
+                }
+                else if (!File.Exists(localPath) && CanWriteToDirectory(exeDir))
+                {
+                    _cachedConfigPath = portablePath;
+                    return _cachedConfigPath;
+                }
+
+                if (!Directory.Exists(appDir))
+                {
+                    Directory.CreateDirectory(appDir);
+                }
+                _cachedConfigPath = localPath;
+                return _cachedConfigPath;
             }
-            return Path.Combine(appDir, "LiteStart.ini");
         }
 
         private static bool CanWriteToDirectory(string dir)
         {
             try
             {
-                string probe = Path.Combine(dir, ".litestart_write_probe_" + Process.GetCurrentProcess().Id.ToString());
-                using (FileStream fs = new FileStream(probe, FileMode.Create, FileAccess.Write, FileShare.None))
+                string probe = Path.Combine(dir, ".litestart_write_probe_" + Guid.NewGuid().ToString("N"));
+                using (FileStream fs = new FileStream(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
                     fs.WriteByte(0x20);
                 }
@@ -57,14 +80,24 @@ namespace LiteStart
             }
         }
 
-        private static bool CanWriteToFile(string filePath)
+        private static bool CanWriteToFile(string filePath, out bool sharingViolation)
         {
+            sharingViolation = false;
             try
             {
-                using (FileStream fs = new FileStream(filePath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read))
+                using (FileStream fs = new FileStream(filePath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite))
                 {
                     return fs.CanWrite;
                 }
+            }
+            catch (IOException ex)
+            {
+                int hr = System.Runtime.InteropServices.Marshal.GetHRForException(ex) & 0xFFFF;
+                if (hr == 32 || hr == 33)
+                {
+                    sharingViolation = true;
+                }
+                return false;
             }
             catch
             {
@@ -101,57 +134,96 @@ namespace LiteStart
                 return;
             }
 
-            StringBuilder sb = new StringBuilder(2048);
-            sb.AppendLine("; LiteStart UTF-8 Configuration");
-            sb.AppendLine("[Settings]");
-            sb.AppendLine("CloseToTray=" + BoolToStr(config.CloseToTray));
-            sb.AppendLine("ShowTrayNotifications=" + BoolToStr(config.ShowTrayNotifications));
-            sb.AppendLine("AutoStartWithWindows=" + BoolToStr(config.AutoStartWithWindows));
-            sb.AppendLine("ShowSystemScheduledTasks=" + BoolToStr(config.ShowSystemScheduledTasks));
-            sb.AppendLine("MonitorNewStartups=" + BoolToStr(config.MonitorNewStartups));
-            sb.AppendLine();
-
-            sb.AppendLine("[KnownStartups]");
-            int kIdx = 0;
-            foreach (string key in config.KnownStartupKeys)
+            lock (_syncLock)
             {
-                if (!string.IsNullOrEmpty(key))
+                StringBuilder sb = new StringBuilder(2048);
+                sb.AppendLine("; LiteStart UTF-8 Configuration");
+                sb.AppendLine("[Settings]");
+                sb.AppendLine("CloseToTray=" + BoolToStr(config.CloseToTray));
+                sb.AppendLine("ShowTrayNotifications=" + BoolToStr(config.ShowTrayNotifications));
+                sb.AppendLine("AutoStartWithWindows=" + BoolToStr(config.AutoStartWithWindows));
+                sb.AppendLine("ShowSystemScheduledTasks=" + BoolToStr(config.ShowSystemScheduledTasks));
+                sb.AppendLine("MonitorNewStartups=" + BoolToStr(config.MonitorNewStartups));
+                sb.AppendLine();
+
+                sb.AppendLine("[KnownStartups]");
+                int kIdx = 0;
+                foreach (string key in config.KnownStartupKeys)
                 {
-                    sb.AppendLine("Key" + kIdx.ToString() + "=" + EscapeValue(key));
-                    kIdx++;
+                    if (!string.IsNullOrEmpty(key))
+                    {
+                        sb.AppendLine("Key" + kIdx.ToString() + "=" + EscapeValue(key));
+                        kIdx++;
+                    }
+                }
+                sb.AppendLine();
+
+                sb.AppendLine("[History]");
+                int start = 0;
+                if (config.History.Count > MaxHistoryCount)
+                {
+                    start = config.History.Count - MaxHistoryCount;
+                }
+                int idx = 0;
+                for (int i = start; i < config.History.Count; i++)
+                {
+                    OperationHistoryItem item = config.History[i];
+                    string packed = string.Format(
+                        "{0}\t{1}\t{2}\t{3}\t{4}",
+                        EscapeValue(item.TimeText),
+                        EscapeValue(item.Action),
+                        EscapeValue(item.ItemName),
+                        EscapeValue(item.SourceLabel),
+                        EscapeValue(item.Detail)
+                    );
+                    sb.AppendLine("Item" + idx.ToString() + "=" + packed);
+                    idx++;
+                }
+
+                string path = GetConfigFilePath();
+                string dir = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                }
+
+                string tmpPath = path + ".tmp." + Guid.NewGuid().ToString("N");
+                try
+                {
+                    File.WriteAllText(tmpPath, sb.ToString(), new UTF8Encoding(false));
+                    if (File.Exists(path))
+                    {
+                        try
+                        {
+                            File.Replace(tmpPath, path, null, true);
+                        }
+                        catch
+                        {
+                            File.Delete(path);
+                            File.Move(tmpPath, path);
+                        }
+                    }
+                    else
+                    {
+                        File.Move(tmpPath, path);
+                    }
+                }
+                catch
+                {
+                    try
+                    {
+                        if (File.Exists(tmpPath))
+                        {
+                            File.Delete(tmpPath);
+                        }
+                    }
+                    catch
+                    {
+                        // Ignore temp cleanup error
+                    }
+                    throw;
                 }
             }
-            sb.AppendLine();
-
-            sb.AppendLine("[History]");
-            int start = 0;
-            if (config.History.Count > MaxHistoryCount)
-            {
-                start = config.History.Count - MaxHistoryCount;
-            }
-            int idx = 0;
-            for (int i = start; i < config.History.Count; i++)
-            {
-                OperationHistoryItem item = config.History[i];
-                string packed = string.Format(
-                    "{0}\t{1}\t{2}\t{3}\t{4}",
-                    EscapeValue(item.TimeText),
-                    EscapeValue(item.Action),
-                    EscapeValue(item.ItemName),
-                    EscapeValue(item.SourceLabel),
-                    EscapeValue(item.Detail)
-                );
-                sb.AppendLine("Item" + idx.ToString() + "=" + packed);
-                idx++;
-            }
-
-            string path = GetConfigFilePath();
-            string dir = Path.GetDirectoryName(path);
-            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
-            {
-                Directory.CreateDirectory(dir);
-            }
-            File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
         }
 
         private static void ParseIniLines(string[] lines, AppConfig config)
@@ -308,11 +380,19 @@ namespace LiteStart
 
         public static bool IsAdministrator()
         {
+            if (_isAdminCached.HasValue)
+            {
+                return _isAdminCached.Value;
+            }
             try
             {
-                WindowsIdentity id = WindowsIdentity.GetCurrent();
-                WindowsPrincipal principal = new WindowsPrincipal(id);
-                return principal.IsInRole(WindowsBuiltInRole.Administrator);
+                using (WindowsIdentity id = WindowsIdentity.GetCurrent())
+                {
+                    WindowsPrincipal principal = new WindowsPrincipal(id);
+                    bool isAdmin = principal.IsInRole(WindowsBuiltInRole.Administrator);
+                    _isAdminCached = isAdmin;
+                    return isAdmin;
+                }
             }
             catch
             {
@@ -324,13 +404,25 @@ namespace LiteStart
         {
             try
             {
+                string exePath;
+                using (Process cur = Process.GetCurrentProcess())
+                {
+                    exePath = cur.MainModule.FileName;
+                }
+                string finalArgs = args ?? string.Empty;
+                if (finalArgs.IndexOf("--elevated-wait", StringComparison.OrdinalIgnoreCase) < 0)
+                {
+                    finalArgs = finalArgs.Length == 0 ? "--elevated-wait" : (finalArgs + " --elevated-wait");
+                }
                 ProcessStartInfo psi = new ProcessStartInfo();
-                psi.FileName = Process.GetCurrentProcess().MainModule.FileName;
-                psi.Arguments = args ?? string.Empty;
+                psi.FileName = exePath;
+                psi.Arguments = finalArgs;
                 psi.Verb = "runas";
                 psi.UseShellExecute = true;
-                Process.Start(psi);
-                return true;
+                using (Process proc = Process.Start(psi))
+                {
+                    return proc != null;
+                }
             }
             catch
             {
